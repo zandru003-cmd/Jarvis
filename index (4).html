@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jarvis</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#07111d;color:#e6f4ff;font:16px/1.5 system-ui,sans-serif;height:100vh;height:100dvh;display:flex;flex-direction:column}
+button,textarea{font:inherit;color:inherit;border:1px solid #24506e;background:#0d2033;border-radius:12px}
+button{padding:10px 14px;cursor:pointer}
+header{text-align:center;padding:14px}
+#orb{width:72px;height:72px;margin:0 auto 6px;border-radius:50%;background:radial-gradient(circle,#dff8ff 0,#35c3ff 30%,#0a3b63 65%,transparent 72%)}
+.busy{animation:p 1s infinite alternate}
+@keyframes p{to{transform:scale(1.15)}}
+#log{flex:1;overflow:auto;padding:0 16px}
+.m{white-space:pre-wrap;margin:8px 0;padding:10px 14px;border-radius:14px;background:#0d2033;max-width:88%}
+.u{margin-left:auto;background:#14466b}
+form{display:flex;gap:8px;padding:10px}
+textarea{flex:1;padding:10px;resize:none;min-width:0}
+nav{display:flex;gap:8px;justify-content:center;padding-bottom:10px;flex-wrap:wrap}
+nav button{font-size:13px;padding:6px 10px}
+@media(prefers-reduced-motion:reduce){.busy{animation:none}}
+</style>
+</head>
+<body>
+<header><div id="orb"></div><div id="status">At your service.</div></header>
+<div id="log" aria-live="polite"></div>
+<form id="f"><textarea id="t" rows="2" placeholder="Ask Jarvis… (or tap your keyboard's mic)"></textarea><button type="button" id="mic" hidden>🎤</button><button>Send</button></form>
+<nav><button id="voice">Voice: on</button><button id="mem">Remember what I typed</button><button id="clear">Forget everything</button><button id="key">API key</button></nav>
+<script>
+const $=id=>document.getElementById(id);
+const load=k=>{try{return JSON.parse(localStorage.getItem(k))||[]}catch{return[]}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+let chat=load('jchat'),facts=load('jfacts'),voice=true,busy=false;
+const MODELS=['gemini-3.5-flash-lite','gemini-3.8-flash','gemini-3.1-flash-lite'];
+const getKey=()=>{try{return localStorage.getItem('jkey')||''}catch{return''}};
+let apiKey=getKey();
+function setKey(){const k=prompt('Paste your Gemini API key. It is saved only in this browser.',apiKey);if(k===null)return;apiKey=k.trim();try{localStorage.setItem('jkey',apiKey)}catch{}$('status').textContent=apiKey?'Key saved. At your service.':'No key set.'}
+$('key').onclick=setKey;
+if(!apiKey)$('status').textContent='Tap "API key" to wake me up.';
+function add(role,text){const d=document.createElement('div');d.className='m'+(role==='user'?' u':'');d.textContent=text;$('log').append(d);$('log').scrollTop=1e9;return d}
+chat.forEach(m=>add(m.role,m.content));
+function speak(s){if(!voice||!window.speechSynthesis)return;speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(s))}
+async function ask(q){
+ if(busy||!q)return;busy=true;
+ if(window.speechSynthesis)speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+ $('t').value='';add('user',q);const out=add('assistant','…');$('orb').className='busy';
+ const intro="You are Jarvis, the user's personal AI: witty, calm, brief. Replies are read aloud, so use plain text. You can only chat: you cannot set alarms, make calls or control devices, so say so if asked. Saved facts about the user: "+(facts.join('; ')||'none');
+ try{
+  if(!apiKey)throw new Error('Add your key first with the "API key" button.');
+  let res,data;
+  for(const model of MODELS){
+  res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':apiKey},body:JSON.stringify({systemInstruction:{parts:[{text:intro}]},contents:[...chat.slice(-12),{role:'user',content:q}].map(m=>({role:m.role==='user'?'user':'model',parts:[{text:m.content}]}))})});
+  data=await res.json().catch(()=>({}));
+  if(![404,429,500,503].includes(res.status))break;
+  }
+  if(!res.ok)throw new Error(data.error?.message||'Error '+res.status);
+  const r={text:(data.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('')};
+  if(!r.text)throw new Error('No answer came back.');
+  out.textContent=r.text;chat.push({role:'user',content:q},{role:'assistant',content:r.text});chat=chat.slice(-30);save('jchat',chat);speak(r.text);
+ }catch(e){out.textContent=e.message;$('t').value=q}
+ busy=false;$('orb').className='';
+}
+$('f').onsubmit=e=>{e.preventDefault();ask($('t').value.trim())};
+$('voice').onclick=()=>{voice=!voice;$('voice').textContent='Voice: '+(voice?'on':'off');if(!voice)window.speechSynthesis?.cancel()};
+$('mem').onclick=()=>{const v=$('t').value.trim();if(!v){$('status').textContent='Type a fact first, then tap Remember.';return}facts.push(v);save('jfacts',facts);$('t').value='';$('status').textContent='Noted.'};
+$('clear').onclick=()=>{chat=[];facts=[];save('jchat',chat);save('jfacts',facts);$('log').textContent='';$('status').textContent='Memory wiped.'};
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(SR){$('mic').hidden=false;$('mic').onclick=()=>{const r=new SR();r.onresult=e=>ask(e.results[0][0].transcript.replace(/^(hey )?jarvis[,.]? */i,'')||'Hello');r.onerror=e=>{$('status').textContent={'not-allowed':'Mic permission is blocked. Allow Microphone for this site, then try again.','no-speech':"I didn't hear anything. Tap the mic and try again.",'network':'Voice needs an internet connection. Try again.'}[e.error]||'Mic error: '+e.error+'. You can use your keyboard mic.'};r.onend=()=>{if(!busy)$('orb').className=''};$('orb').className='busy';try{r.start()}catch{}}}
+</script>
+</body>
+</html>
